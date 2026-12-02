@@ -18,7 +18,7 @@ function iniciarAdminDashboard() {
 
 function verTabAdmin(tab) {
   document.querySelectorAll('.adm-tab').forEach(t => t.classList.remove('active'));
-  ['tabNomina', 'tabGestion', 'tabReportes'].forEach(id => document.getElementById(id).classList.add('hidden'));
+  ['tabNomina', 'tabGestion', 'tabReportes', 'tabIA'].forEach(id => document.getElementById(id).classList.add('hidden'));
 
   if (tab === 'NOMINA') {
     document.getElementById('btnTabNomina').classList.add('active');
@@ -30,7 +30,10 @@ function verTabAdmin(tab) {
   } else if (tab === 'REPORTES') {
     document.getElementById('btnTabReportes').classList.add('active');
     document.getElementById('tabReportes').classList.remove('hidden');
-  }
+  } else if (tab === 'IA') {
+  document.getElementById('btnTabIA').classList.add('active');
+  document.getElementById('tabIA').classList.remove('hidden');
+}
 }
 
 // ==========================================
@@ -387,5 +390,90 @@ async function generarCodigoTemporalAdmin() {
     }
   } catch (e) {
     alert('Error de conexión.');
+  }
+}
+// ==========================================
+// 6. NOTIFICACIONES PUSH (ONESIGNAL) + IMPORT/EXPORT + MIGRADOR IA
+// ==========================================
+async function activarPushAdmin() {
+  const btn = document.getElementById('btnPushAdmin');
+  btn.textContent = '⏳ Activando...';
+  try {
+    const cfg = await apiPost('obtenerConfigPush');
+    if (!cfg.appId) {
+      alert('⚠️ Primero configura el App ID de OneSignal en Google Sheets.');
+      btn.textContent = '🔔 Activar Alertas';
+      return;
+    }
+
+    window.OneSignalDeferred = window.OneSignalDeferred || [];
+    OneSignalDeferred.push(async function(OneSignal) {
+      await OneSignal.init({ appId: cfg.appId });
+      await OneSignal.Notifications.requestPermission();
+      await OneSignal.User.addTags({
+        empresa: sesionActiva.idEmpresa,
+        rol: 'ADMIN',
+        admin: sesionActiva.admin
+      });
+      btn.textContent = '🔔 Alertas Activas';
+      btn.style.background = '#dcfce7';
+      btn.style.color = '#166534';
+      alert(`✅ Alertas Push activadas en este dispositivo para ${sesionActiva.empresa}.`);
+    });
+  } catch (e) {
+    btn.textContent = '🔔 Activar Alertas';
+    alert('Error al activar Push: ' + e.message);
+  }
+}
+
+async function exportarDatosAdmin(tipo) {
+  try {
+    const res = await apiPost('adminExportarDatos', { tipo });
+    if (!res.ok) return alert(res.msg);
+    const blob = new Blob(['\uFEFF' + res.csv], { type: 'text/csv;charset=utf-8;' });
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(blob);
+    link.download = res.filename;
+    link.click();
+  } catch (e) {
+    alert('Error al exportar.');
+  }
+}
+
+async function importarMasivoAdmin(tipo) {
+  const texto = document.getElementById('impTexto').value.trim();
+  if (!texto) return;
+  mostrarMensaje('impMsg', '⏳ Importando registros...', 'ok');
+  try {
+    const res = await apiPost('adminImportarMasivo', { tipo, texto });
+    mostrarMensaje('impMsg', res.msg, res.ok ? 'ok' : 'err');
+    if (res.ok) {
+      document.getElementById('impTexto').value = '';
+      cargarGestionAdmin();
+      cargarDashboardAdmin();
+    }
+  } catch (e) {
+    mostrarMensaje('impMsg', 'Error de conexión.', 'err');
+  }
+}
+
+async function migrarAsistenciasIAAdmin() {
+  const texto = document.getElementById('migTexto').value.trim();
+  if (!texto) return;
+  const btn = document.getElementById('btnMigrarIA');
+  btn.disabled = true; btn.textContent = '⏳ Analizando y calculando con IA...';
+  mostrarMensaje('migMsg', '⏳ Enviando datos a Gemini...', 'ok');
+
+  try {
+    const res = await apiPost('adminMigrarAsistenciasIA', { texto });
+    mostrarMensaje('migMsg', res.msg, res.ok ? 'ok' : 'err');
+    if (res.ok) {
+      document.getElementById('migTexto').value = '';
+      cargarDashboardAdmin();
+    }
+  } catch (e) {
+    mostrarMensaje('migMsg', 'Error de conexión con el migrador.', 'err');
+  } finally {
+    btn.disabled = false; btn.textContent = '✨ Procesar y Migrar con IA';
   }
 }

@@ -11,10 +11,11 @@ function onOpen() {
     .addItem('⚙️ Inicializar / Actualizar Estructura V2', 'inicializarSistemaV2')
     .addItem('🔑 Generar Código Temporal (15 min)', 'generarCodigoTemporalUI')
     .addSeparator()
+    .addItem('🔔 Configurar Llaves OneSignal (Push)', 'configurarOneSignalUI')
+    .addItem('🤖 Configurar API Key Gemini (IA)', 'configurarGeminiV2UI')
     .addItem('⏰ Activar Alerta Diaria de Cierre (Turnos Abiertos)', 'instalarTriggerCierre')
     .addToUi();
 }
-
 // ==========================================
 // 1. INICIALIZADOR DE ESTRUCTURA V2
 // ==========================================
@@ -196,6 +197,18 @@ function doPost(e) {
         return responderJSON(apiAdminCrearTrabajador(data, sesion));
       case 'adminGenerarReporte':
         return responderJSON(apiAdminGenerarReporte(data, sesion));
+        // --- RUTAS ETAPA 4 (PUSH + IMPORT/EXPORT + MIGRADOR IA) ---
+      case 'obtenerConfigPush':
+        return responderJSON({
+          ok: true,
+          appId: PropertiesService.getScriptProperties().getProperty('ONESIGNAL_APP_ID') || ''
+        });
+      case 'adminExportarDatos':
+        return responderJSON(apiAdminExportarDatos(data, sesion));
+      case 'adminImportarMasivo':
+        return responderJSON(apiAdminImportarMasivo(data, sesion));
+      case 'adminMigrarAsistenciasIA':
+        return responderJSON(apiAdminMigrarAsistenciasIA(data, sesion));
       default:
         return responderJSON({ ok: false, msg: 'Acción no reconocida: ' + accion });
     }
@@ -508,7 +521,8 @@ function apiRegistrarAsistencia(data, sesion) {
       fechaReg, numTurno, sesion.empresa, sesion.local, adminActivo,
       horaReg, '', '', '', tardanza.minutos, tardanza.nivel, 0, obsOffline
     ]);
-
+enviarPushEmpresa(sesion.idEmpresa, `🟢 Entrada: ${trab.nombre}`, `${numTurno} • ${horaReg} (${tardanza.nivel}) en ${sesion.local}`);
+enviarPushEmpresa(sesion.idEmpresa, `💰 Adelanto: S/ ${montoNum.toFixed(2)}`, `${trab.nombre} • Autorizó: ${auth.nombre}`);
     return {
       ok: true,
       msg: `✅ ENTRADA (${numTurno}) registrada para ${trab.nombre} a las ${horaReg}. Estado: ${tardanza.nivel}`
@@ -552,7 +566,8 @@ function apiRegistrarAsistencia(data, sesion) {
         sheetTrab.getRange(filaInd, 13).setValue(oPrev ? `${oPrev} / ${obsOffline}` : obsOffline);
       }
     }
-
+enviarPushEmpresa(sesion.idEmpresa, `🔴 Salida: ${trab.nombre}`, `Hora: ${horaReg} • Dentro: ${calc.dentroTxt} | Fuera: ${calc.fueraTxt}`);
+enviarPushEmpresa(sesion.idEmpresa, `💰 Adelanto: S/ ${montoNum.toFixed(2)}`, `${trab.nombre} • Autorizó: ${auth.nombre}`);
     return {
       ok: true,
       msg: `✅ SALIDA registrada para ${trab.nombre} a las ${horaReg}. (Dentro: ${calc.dentroTxt} | Fuera: ${calc.fueraTxt})`
@@ -1515,4 +1530,216 @@ function guardarBase64Drive(carpeta, fileObj, prefijo) {
   const ext = fileObj.name.includes('.') ? '.' + fileObj.name.split('.').pop() : '';
   const file = carpeta.createFile(Utilities.newBlob(bytes, fileObj.mimeType, prefijo + ext));
   return file.getUrl();
+}
+// ==========================================
+// 11. NOTIFICACIONES PUSH (ONESIGNAL) + IMPORT/EXPORT + MIGRADOR IA (ETAPA 4)
+// ==========================================
+function configurarOneSignalUI() {
+  const ui = SpreadsheetApp.getUi();
+  const props = PropertiesService.getScriptProperties();
+  const r1 = ui.prompt('🔔 OneSignal App ID', 'Pega tu App ID de OneSignal:', ui.ButtonSet.OK_CANCEL);
+  if (r1.getSelectedButton() !== ui.Button.OK) return;
+  const r2 = ui.prompt('🔑 OneSignal REST API Key', 'Pega tu REST API Key de OneSignal:', ui.ButtonSet.OK_CANCEL);
+  if (r2.getSelectedButton() !== ui.Button.OK) return;
+
+  props.setProperty('ONESIGNAL_APP_ID', r1.getResponseText().trim());
+  props.setProperty('ONESIGNAL_REST_KEY', r2.getResponseText().trim());
+  ui.alert('✅ Llaves de OneSignal guardadas de forma segura.');
+}
+
+function configurarGeminiV2UI() {
+  const ui = SpreadsheetApp.getUi();
+  const r = ui.prompt('🤖 API Key de Gemini', 'Pega tu API Key de Google AI Studio:', ui.ButtonSet.OK_CANCEL);
+  if (r.getSelectedButton() === ui.Button.OK && r.getResponseText().trim()) {
+    PropertiesService.getScriptProperties().setProperty('GEMINI_API_KEY', r.getResponseText().trim());
+    ui.alert('✅ API Key de Gemini guardada correctamente.');
+  }
+}
+
+function enviarPushEmpresa(idEmpresa, titulo, mensaje) {
+  try {
+    const props = PropertiesService.getScriptProperties();
+    const appId = props.getProperty('ONESIGNAL_APP_ID');
+    const restKey = props.getProperty('ONESIGNAL_REST_KEY');
+    if (!appId || !restKey) return;
+
+    const payload = {
+      app_id: appId,
+      filters: [
+        { field: 'tag', key: 'empresa', relation: '=', value: String(idEmpresa) }
+      ],
+      headings: { es: titulo, en: titulo },
+      contents: { es: mensaje, en: mensaje }
+    };
+
+    UrlFetchApp.fetch('https://api.onesignal.com/notifications', {
+      method: 'post',
+      contentType: 'application/json; charset=utf-8',
+      headers: { Authorization: 'Key ' + restKey },
+      payload: JSON.stringify(payload),
+      muteHttpExceptions: true
+    });
+  } catch (e) {
+    // Nunca interrumpir la marcación si falla el push
+  }
+}
+
+// Exportar Trabajadores o Empresas a CSV
+function apiAdminExportarDatos(data, sesion) {
+  if (!validarEsAdmin(sesion)) return { ok: false, msg: '⛔ Acceso denegado.' };
+  const nombreHoja = data.tipo === 'EMPRESAS' ? 'Empresas_Admins' : 'Base_Datos';
+  const rows = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(nombreHoja).getDataRange().getDisplayValues();
+  const csv = rows.map(r => r.map(c => `"${String(c).replace(/"/g, '""')}"`).join(',')).join('\n');
+  return { ok: true, filename: `${nombreHoja}_${Utilities.formatDate(new Date(), TZ, 'yyyyMMdd')}.csv`, csv };
+}
+
+// Importar lista masiva (CSV separado por comas o tabulaciones desde Excel)
+function apiAdminImportarMasivo(data, sesion) {
+  if (!validarEsAdmin(sesion)) return { ok: false, msg: '⛔ Acceso denegado.' };
+  const texto = String(data.texto || '').trim();
+  if (!texto) return { ok: false, msg: 'Pega los datos primero.' };
+
+  const lineas = texto.split(/\r?\n/).filter(l => l.trim());
+  const sep = lineas[0].includes('\t') ? '\t' : ',';
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  let insertados = 0;
+
+  if (data.tipo === 'TRABAJADORES') {
+    const sheet = ss.getSheetByName('Base_Datos');
+    const existentes = new Set(sheet.getDataRange().getDisplayValues().map(r => String(r[0]).trim()));
+
+    for (let i = 0; i < lineas.length; i++) {
+      const c = lineas[i].split(sep).map(x => x.replace(/^"|"$/g, '').trim());
+      const dni = c[0];
+      if (!dni || !/^\d{8}$/.test(dni) || existentes.has(dni)) continue;
+
+      const nombre = (c[1] || 'SIN NOMBRE').toUpperCase();
+      const cargo = c[2] || 'Personal';
+      const local = c[3] || sesion.local;
+      const empresa = c[4] || sesion.empresa;
+      const horario = c[5] || 'FULL-TIME';
+      const modalidad = c[6] || 'Fijo';
+      const tipoPago = c[7] || 'Sueldo Mensual';
+      const monto = parseFloat(c[8]) || 0;
+      const pestana = `${dni}_${nombre.split(' ')[0].replace(/[^a-zA-Z0-9]/g, '')}`;
+
+      sheet.appendRow([
+        dni, nombre, cargo, local, empresa, Utilities.formatDate(new Date(), TZ, 'dd/MM/yyyy'),
+        horario, 'OPERACIONES', c[9] || '', sesion.admin, '', '', '', '', 0,
+        modalidad, 'Planilla', tipoPago, monto, '', 'Activo', pestana
+      ]);
+      obtenerOCrearHojaTrabajador({ dni, nombre, cargo, empresaBase: empresa, horarioCod: horario, modalidad, nombrePestana: pestana });
+      existentes.add(dni);
+      insertados++;
+    }
+    registrarAuditoria(sesion.admin, 'IMPORTAR_TRABAJADORES', `Importó ${insertados} trabajadores`);
+    return { ok: true, msg: `✅ Se importaron ${insertados} trabajadores nuevos.` };
+  }
+
+  if (data.tipo === 'EMPRESAS') {
+    const sheet = ss.getSheetByName('Empresas_Admins');
+    for (let i = 0; i < lineas.length; i++) {
+      const c = lineas[i].split(sep).map(x => x.replace(/^"|"$/g, '').trim());
+      if (!c[0] || c[0].toUpperCase() === 'ID_EMPRESA') continue;
+      sheet.appendRow([
+        c[0], c[1] || '', c[2] || '', c[3] || '', c[4] || '',
+        c[5] || 'Principal', c[6] || '08:00-21:00', c[7] || 'Admin',
+        c[8] || ('user_' + Date.now()), c[9] || '123456', c[10] || '4321',
+        '', '#1b4332', '', '', c[11] || 'CAJA', 'Activo', ''
+      ]);
+      insertados++;
+    }
+    registrarAuditoria(sesion.admin, 'IMPORTAR_EMPRESAS', `Importó ${insertados} empresas/cuentas`);
+    return { ok: true, msg: `✅ Se importaron ${insertados} cuentas/empresas.` };
+  }
+  return { ok: false, msg: 'Tipo no válido.' };
+}
+
+// Migrador de Asistencias Antiguas con IA (Gemini)
+function apiAdminMigrarAsistenciasIA(data, sesion) {
+  if (!validarEsAdmin(sesion)) return { ok: false, msg: '⛔ Acceso denegado.' };
+  const apiKey = PropertiesService.getScriptProperties().getProperty('GEMINI_API_KEY');
+  if (!apiKey) return { ok: false, msg: '⚠️ Configura tu API Key de Gemini en Google Sheets primero.' };
+
+  const textoCrudo = String(data.texto || '').trim();
+  if (!textoCrudo) return { ok: false, msg: 'Pega los registros de asistencia antiguos.' };
+
+  // Pasar lista de DNIs y nombres activos para que la IA pueda empatar incluso si solo pusieron nombres
+  const bd = SpreadsheetApp.getActiveSpreadsheet().getSheetByName('Base_Datos').getDataRange().getDisplayValues();
+  const catalogo = bd.slice(1).filter(r => r[0]).map(r => `${r[0]}:${r[1]}`).join(' | ');
+
+  const prompt = `
+Eres un migrador de datos de asistencia laboral. Convierte el siguiente texto desordenado en un arreglo JSON estricto.
+Catálogo de trabajadores registrados (DNI:NOMBRE): ${catalogo}
+
+Reglas:
+- Devuelve SOLO un array JSON válido con objetos que tengan exactamente estas claves:
+  {"dni": "8 dígitos", "fecha": "dd/MM/yyyy", "horaEntrada": "HH:mm", "horaSalida": "HH:mm", "obs": "Migrado IA"}
+- Si en el texto viene el nombre pero no el DNI, busca el DNI correspondiente en el catálogo.
+- Convierte cualquier formato de hora (ej. 8:05 am, 5pm, 17:30:00) a formato 24h HH:mm.
+- Si falta horaSalida, déjala como "".
+
+TEXTO A MIGRAR:
+${textoCrudo}
+`;
+
+  try {
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey}`;
+    const resp = UrlFetchApp.fetch(url, {
+      method: 'post',
+      contentType: 'application/json',
+      payload: JSON.stringify({
+        contents: [{ parts: [{ text: prompt }] }],
+        generationConfig: { temperature: 0.1, responseMimeType: 'application/json' }
+      }),
+      muteHttpExceptions: true
+    });
+
+    const json = JSON.parse(resp.getContentText());
+    if (json.error) return { ok: false, msg: 'Error Gemini: ' + json.error.message };
+
+    const registros = JSON.parse(json.candidates[0].content.parts[0].text);
+    if (!Array.isArray(registros) || registros.length === 0) {
+      return { ok: false, msg: 'La IA no encontró registros válidos en el texto.' };
+    }
+
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    const master = ss.getSheetByName('Registro_Master');
+    let migrados = 0, omitidos = 0;
+
+    registros.forEach(reg => {
+      const resTrab = buscarTrabajadorPorDNI(reg.dni);
+      if (!resTrab.ok || !reg.fecha || !reg.horaEntrada) { omitidos++; return; }
+
+      const trab = resTrab.trabajador;
+      const tardanza = calcularTardanza(trab, reg.horaEntrada, 1);
+      const calc = reg.horaSalida
+        ? calcularHorasDentroYFuera(trab, reg.horaEntrada, reg.horaSalida)
+        : { minDentro: 0, minFuera: 0, dentroNum: 0, fueraNum: 0 };
+
+      const uuid = 'MIG-' + Utilities.getUuid();
+      const obs = reg.obs || 'Migrado con IA';
+
+      master.appendRow([
+        uuid, reg.fecha, 'Turno 1', trab.empresaBase, sesion.local, sesion.admin,
+        trab.dni, trab.nombre, reg.horaEntrada, reg.horaSalida || '',
+        calc.minDentro, calc.minFuera, tardanza.minutos, tardanza.nivel,
+        0, obs, 'MIGRACION_IA'
+      ]);
+
+      const sheetTrab = obtenerOCrearHojaTrabajador(trab);
+      sheetTrab.appendRow([
+        reg.fecha, 'Turno 1', trab.empresaBase, sesion.local, sesion.admin,
+        reg.horaEntrada, reg.horaSalida || '', calc.dentroNum, calc.fueraNum,
+        tardanza.minutos, tardanza.nivel, 0, obs
+      ]);
+      sheetTrab.getRange(sheetTrab.getLastRow(), 8, 1, 2).setNumberFormat('[h]:mm');
+      migrados++;
+    });
+
+    registrarAuditoria(sesion.admin, 'MIGRACION_IA', `Migró ${migrados} asistencias (omitidas: ${omitidos})`);
+    return { ok: true, msg: `🤖 Migración completada: ${migrados} asistencias insertadas con horas calculadas (${omitidos} omitidas por DNI no encontrado).` };
+  } catch (e) {
+    return { ok: false, msg: 'Error en migración IA: ' + e.message };
+  }
 }

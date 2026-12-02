@@ -8,6 +8,7 @@
   <meta name="theme-color" content="#1b4332">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <link rel="stylesheet" href="css/styles.css">
+  <script src="https://cdn.onesignal.com/sdks/web/v16/OneSignalSDK.page.js" defer></script>
 </head>
 <body>
 
@@ -98,6 +99,7 @@
         </div>
       </div>
       <div class="header-actions">
+        <button id="btnPushAdmin" class="btn-nav" onclick="activarPushAdmin()">🔔 Activar Alertas</button>
         <button class="btn-nav btn-adelanto" onclick="generarCodigoTemporalAdmin()">🔑 Código Temporal</button>
         <button class="btn-nav btn-logout" onclick="cerrarSesion()">Cerrar Sesión</button>
       </div>
@@ -108,6 +110,7 @@
         <button id="btnTabNomina" class="adm-tab active" onclick="verTabAdmin('NOMINA')">📈 Dashboard y Nómina</button>
         <button id="btnTabGestion" class="adm-tab" onclick="verTabAdmin('GESTION')">👥 Personal y Empresas</button>
         <button id="btnTabReportes" class="adm-tab" onclick="verTabAdmin('REPORTES')">📊 Reportes PDF</button>
+        <button id="btnTabIA" class="adm-tab" onclick="verTabAdmin('IA')">🤖 Importar / Migrador IA</button>
       </div>
 
       <!-- TAB 1: DASHBOARD KPIS + TABLA RÁPIDA DE NÓMINA -->
@@ -183,6 +186,38 @@
           </div>
         </div>
       </div>
+      <!-- TAB 4: IMPORTAR, EXPORTAR Y MIGRADOR IA -->
+   <div id="tabIA" class="hidden">
+     <div class="table-card">
+       <h3 style="margin:0 0 10px 0; font-size:15px;">📤 Exportar Bases de Datos (CSV / Excel)</h3>
+       <div class="btn-row" style="margin-top:8px;">
+         <button class="btn btn-primary" style="margin-top:0;" onclick="exportarDatosAdmin('TRABAJADORES')">⬇️ Exportar Trabajadores</button>
+         <button class="btn btn-cancel" onclick="exportarDatosAdmin('EMPRESAS')">⬇️ Exportar Empresas</button>
+       </div>
+     </div>
+
+     <div class="table-card">
+       <h3 style="margin:0 0 8px 0; font-size:15px;">📥 Importación Masiva (Pegar desde Excel o CSV)</h3>
+       <small style="color:var(--muted);">
+         • <strong>Trabajadores:</strong> DNI, Nombre, Cargo, Local, Empresa, Horario, Modalidad, TipoPago, Monto, Celular<br>
+         • <strong>Empresas:</strong> ID, Nombre, RUC, Direccion, RepLegal, Local, HorarioComercial, Admin, Usuario, Clave, PIN, Rol
+       </small>
+       <textarea id="impTexto" rows="4" style="width:100%; margin-top:8px; padding:10px; border:1px solid var(--border); border-radius:8px;" placeholder="Pega aquí las filas copiadas de Excel..."></textarea>
+       <div class="btn-row">
+         <button class="btn btn-primary" style="margin-top:0;" onclick="importarMasivoAdmin('TRABAJADORES')">📥 Importar Trabajadores</button>
+         <button class="btn btn-warn" onclick="importarMasivoAdmin('EMPRESAS')">📥 Importar Empresas</button>
+       </div>
+       <div id="impMsg" class="alert hidden"></div>
+     </div>
+
+     <div class="table-card">
+       <h3 style="margin:0 0 8px 0; font-size:15px;">🤖 Migrador de Asistencias Antiguas con IA</h3>
+       <small style="color:var(--muted);">Pega registros desordenados de tu sistema anterior (DNI o Nombre, fecha, entrada y salida). La IA los ordenará y calculará las horas trabajadas automáticamente.</small>
+       <textarea id="migTexto" rows="5" style="width:100%; margin-top:8px; padding:10px; border:1px solid var(--border); border-radius:8px;" placeholder="Ej: Cleissy Fermin 28/11/2026 entro 8:05am salio 5:10pm..."></textarea>
+       <button id="btnMigrarIA" class="btn btn-primary" onclick="migrarAsistenciasIAAdmin()">✨ Procesar y Migrar con IA</button>
+       <div id="migMsg" class="alert hidden"></div>
+     </div>
+   </div>
     </div>
   </div>
 

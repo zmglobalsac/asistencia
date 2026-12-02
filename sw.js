@@ -1,4 +1,4 @@
-const CACHE_NAME = 'asistencia-zm-v2-cache-1';
+const CACHE_NAME = 'asistencia-zm-v2-cache-3';
 const ASSETS = [
   './',
   './index.html',
