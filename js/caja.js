@@ -94,6 +94,7 @@ function cargarVistaSegunRol() {
     document.getElementById('adminEmpresa').textContent = sesionActiva.empresa;
     document.getElementById('adminNombre').textContent = `Administrador: ${sesionActiva.admin}`;
     document.getElementById('adminView').classList.remove('hidden');
+    iniciarAdminDashboard();
   } else {
     document.getElementById('empNombre').textContent = sesionActiva.empresa;
     document.getElementById('empLocalAdmin').textContent = `${sesionActiva.local} • Admin: ${sesionActiva.admin}`;

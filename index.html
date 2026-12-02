@@ -88,7 +88,7 @@
     </main>
   </div>
 
-  <!-- VISTA 3: SESIÓN ADMIN (Se completará en Etapa 3) -->
+  <!-- VISTA 3: SESIÓN ADMINISTRADOR / GERENCIA -->
   <div id="adminView" class="hidden">
     <header>
       <div class="brand">
@@ -98,15 +98,179 @@
         </div>
       </div>
       <div class="header-actions">
+        <button class="btn-nav btn-adelanto" onclick="generarCodigoTemporalAdmin()">🔑 Código Temporal</button>
         <button class="btn-nav btn-logout" onclick="cerrarSesion()">Cerrar Sesión</button>
       </div>
     </header>
-    <main style="max-width:700px;">
-      <div class="card" style="max-width:100%; text-align:center;">
-        <h2>🔵 Sesión ADMINISTRADOR Activa</h2>
-        <p style="color:var(--muted);">El Dashboard de KPIs, Tabla Rápida de Nómina, Gestión de Personal y Reportes se activarán en la <strong>Etapa 3</strong>.</p>
+
+    <div class="admin-main">
+      <div class="adm-tabs">
+        <button id="btnTabNomina" class="adm-tab active" onclick="verTabAdmin('NOMINA')">📈 Dashboard y Nómina</button>
+        <button id="btnTabGestion" class="adm-tab" onclick="verTabAdmin('GESTION')">👥 Personal y Empresas</button>
+        <button id="btnTabReportes" class="adm-tab" onclick="verTabAdmin('REPORTES')">📊 Reportes PDF</button>
       </div>
-    </main>
+
+      <!-- TAB 1: DASHBOARD KPIS + TABLA RÁPIDA DE NÓMINA -->
+      <div id="tabNomina">
+        <div class="adm-filters">
+          <div><label style="margin-top:0">Mes</label>
+            <select id="admMes">
+              <option value="1">Enero</option><option value="2">Febrero</option><option value="3">Marzo</option>
+              <option value="4">Abril</option><option value="5">Mayo</option><option value="6">Junio</option>
+              <option value="7">Julio</option><option value="8">Agosto</option><option value="9">Septiembre</option>
+              <option value="10">Octubre</option><option value="11">Noviembre</option><option value="12">Diciembre</option>
+            </select>
+          </div>
+          <div><label style="margin-top:0">Año</label><input type="number" id="admAnio" value="2026"></div>
+          <div><label style="margin-top:0">Empresa</label><select id="admEmpresa"><option value="TODAS">TODAS LAS EMPRESAS</option></select></div>
+          <div style="flex:0"><button class="btn btn-primary" style="margin-top:0; padding:11px 18px;" onclick="cargarDashboardAdmin()">🔄 Actualizar</button></div>
+        </div>
+
+        <div class="kpi-grid-5">
+          <div class="kpi-card"><small>Asistentes Hoy</small><strong id="kpiHoy">0</strong></div>
+          <div class="kpi-card"><small>Turnos Abiertos Hoy</small><strong id="kpiAbiertos">0</strong></div>
+          <div class="kpi-card"><small>Tardanzas Mes</small><strong id="kpiTard">0 min</strong></div>
+          <div class="kpi-card"><small>Adelantos Mes</small><strong id="kpiAdel">S/ 0.00</strong></div>
+          <div class="kpi-card kpi-deuda"><small>En Deuda</small><strong id="kpiDeudores">0</strong></div>
+        </div>
+
+        <div class="table-card">
+          <h3 style="margin:0 0 10px 0; font-size:15px;">💳 Tabla Rápida de Nómina Mensual</h3>
+          <div id="tablaNominaWrap"></div>
+        </div>
+      </div>
+
+      <!-- TAB 2: GESTIÓN DE PERSONAL Y EMPRESAS -->
+      <div id="tabGestion" class="hidden">
+        <div class="table-card">
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+            <h3 style="margin:0; font-size:15px;">👥 Trabajadores</h3>
+            <button class="btn-mini btn-mini-pay" style="padding:8px 12px;" onclick="abrirModalNuevoTrabajador()">➕ Nuevo Trabajador</button>
+          </div>
+          <div id="gestionTrabWrap"></div>
+        </div>
+        <div class="table-card">
+          <h3 style="margin:0 0 10px 0; font-size:15px;">🏢 Cuentas de Caja y Administradores</h3>
+          <div id="gestionCuentasWrap"></div>
+        </div>
+      </div>
+
+      <!-- TAB 3: REPORTES PDF -->
+      <div id="tabReportes" class="hidden">
+        <div class="table-card">
+          <h3 style="margin:0 0 12px 0; font-size:15px;">📊 Centro de Reportes PDF</h3>
+          <div class="grid2">
+            <div><label>Mes</label>
+              <select id="repMes">
+                <option value="1">Enero</option><option value="2">Febrero</option><option value="3">Marzo</option>
+                <option value="4">Abril</option><option value="5">Mayo</option><option value="6">Junio</option>
+                <option value="7">Julio</option><option value="8">Agosto</option><option value="9">Septiembre</option>
+                <option value="10">Octubre</option><option value="11">Noviembre</option><option value="12">Diciembre</option>
+              </select>
+            </div>
+            <div><label>Año</label><input type="number" id="repAnio" value="2026"></div>
+            <div><label>Empresa (para General / SUNAFIL)</label><select id="repEmpresa"><option value="TODAS">TODAS LAS EMPRESAS</option></select></div>
+            <div><label>Trabajador (para Ficha 36 filas / 2 turnos)</label><select id="repTrabajador"></select></div>
+          </div>
+          <div class="btn-row" style="margin-top:16px; flex-wrap:wrap;">
+            <button class="btn btn-primary" style="flex:1; margin-top:0;" onclick="generarReporteAdmin('GENERAL')">📋 Reporte General</button>
+            <button class="btn btn-warn" style="flex:1;" onclick="generarReporteAdmin('SUNAFIL')">🛡️ SUNAFIL (Máx 8h)</button>
+            <button class="btn btn-cancel" style="flex:1;" onclick="generarReporteAdmin('FICHA')">🖨️ Ficha 36 Filas</button>
+          </div>
+          <div id="repMsg" class="alert hidden"></div>
+          <div id="repPdfWrap" class="hidden" style="text-align:center; margin-top:14px;">
+            <a id="repPdfLink" href="#" target="_blank" class="btn btn-danger" style="display:inline-block; width:auto; padding:10px 20px; text-decoration:none;">📄 Abrir / Descargar PDF</a>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL ADMIN: CONFIRMAR PAGO EDITABLE -->
+  <div id="modalPagoAdmin" class="modal-bg hidden">
+    <div class="modal-box">
+      <h3 id="mpTitulo" style="margin:0; color:var(--primary);">💳 Pago</h3>
+      <small id="mpSub" style="color:var(--muted);"></small>
+
+      <div id="mpBloqueTarifa" class="hidden">
+        <label>Tarifa por Hora Editable (S/)</label>
+        <input type="number" id="mpTarifaHora" step="0.50" oninput="recalcularPorTarifaHora()">
+      </div>
+
+      <div class="grid2">
+        <div><label>Base / Horas (S/)</label><input type="number" id="mpBase" step="0.01" oninput="recalcularNetoAdmin()"></div>
+        <div><label>Adelantos (-)</label><input type="number" id="mpAdel" step="0.01" oninput="recalcularNetoAdmin()"></div>
+        <div><label>Desc. Faltas (-)</label><input type="number" id="mpFaltas" step="0.01" oninput="recalcularNetoAdmin()"></div>
+        <div><label>Desc. Tardanzas (-)</label><input type="number" id="mpTard" step="0.01" oninput="recalcularNetoAdmin()"></div>
+        <div><label>Bono (+)</label><input type="number" id="mpBono" step="0.01" oninput="recalcularNetoAdmin()"></div>
+        <div><label>Descripción Bono</label><input type="text" id="mpBonoDesc" placeholder="Ej: Participación"></div>
+      </div>
+      <label>NETO FINAL A PAGAR (S/)</label>
+      <input type="number" id="mpNeto" step="0.01" style="font-weight:800; font-size:18px; color:#166534;">
+
+      <div class="grid2">
+        <div><label>Comprobante (Opc.)</label><input type="file" id="mpComp" accept="image/*,.pdf"></div>
+        <div><label>Boleta / RH (Opc.)</label><input type="file" id="mpBol" accept="image/*,.pdf"></div>
+      </div>
+
+      <div id="mpMsg" class="alert hidden"></div>
+      <div id="mpBotonesNormales" class="btn-row">
+        <button class="btn btn-cancel" onclick="cerrarModal('modalPagoAdmin')">Cancelar</button>
+        <button class="btn btn-warn" onclick="guardarPagoAdmin(false, 'VERIFICAR')">⏳ Pendiente</button>
+        <button class="btn btn-primary" style="margin-top:0; background:#16a34a;" onclick="guardarPagoAdmin(true, 'VERIFICAR')">✅ PAGAR</button>
+      </div>
+      <div id="mpBotonesDuplicado" class="btn-row hidden" style="flex-direction:column;">
+        <button class="btn btn-primary" style="margin-top:0;" onclick="guardarPagoAdmin(true, 'ANADIR')">➕ Añadir como pago adicional</button>
+        <button class="btn btn-warn" onclick="guardarPagoAdmin(true, 'REEMPLAZAR')">🔄 Reemplazar pago anterior</button>
+        <button class="btn btn-danger" onclick="guardarPagoAdmin(false, 'ELIMINAR')">🗑️ Eliminar pago anterior</button>
+        <button class="btn btn-cancel" onclick="cerrarModal('modalPagoAdmin')">Cancelar</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL ADMIN: JUSTIFICAR DÍA -->
+  <div id="modalJustificar" class="modal-bg hidden">
+    <div class="modal-box">
+      <h3 id="justTitulo" style="margin-top:0; color:var(--primary);">📅 Justificar Día</h3>
+      <input type="hidden" id="justDNI">
+      <label>Fecha a justificar</label><input type="date" id="justFecha">
+      <label>Horas a acreditar (sin descuento)</label><input type="number" id="justHoras" value="8" min="1" max="12">
+      <label>Motivo (Feriado, Descanso médico, Permiso)</label><input type="text" id="justMotivo" placeholder="Ej: Feriado Nacional">
+      <div id="justMsg" class="alert hidden"></div>
+      <div class="btn-row">
+        <button class="btn btn-cancel" onclick="cerrarModal('modalJustificar')">Cancelar</button>
+        <button class="btn btn-primary" style="margin-top:0;" onclick="enviarJustificacion()">Guardar Justificación</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL ADMIN: NUEVO TRABAJADOR -->
+  <div id="modalNuevoTrab" class="modal-bg hidden">
+    <div class="modal-box">
+      <h3 style="margin-top:0; color:var(--primary);">➕ Nuevo Trabajador</h3>
+      <div class="grid2">
+        <div><label>DNI *</label><input type="tel" id="ntDNI" maxlength="8"></div>
+        <div><label>Nombres y Apellidos *</label><input type="text" id="ntNombre"></div>
+        <div><label>Cargo *</label><input type="text" id="ntCargo"></div>
+        <div><label>Celular</label><input type="tel" id="ntCelular"></div>
+        <div><label>Horario</label><select id="ntHorario"></select></div>
+        <div><label>Modalidad</label>
+          <select id="ntModalidad"><option>Fijo</option><option>Flexible Fijo</option><option>Flexible</option></select>
+        </div>
+        <div><label>Contrato</label>
+          <select id="ntContrato"><option>Planilla</option><option>Locador de Servicios</option><option>Personal en Prueba</option></select>
+        </div>
+        <div><label>Tipo de Pago</label>
+          <select id="ntTipoPago"><option>Sueldo Mensual</option><option>Pago por Hora</option></select>
+        </div>
+      </div>
+      <label>Monto Base / Tarifa por Hora (S/) *</label><input type="number" id="ntMonto" step="0.01">
+      <div id="ntMsg" class="alert hidden"></div>
+      <div class="btn-row">
+        <button class="btn btn-cancel" onclick="cerrarModal('modalNuevoTrab')">Cancelar</button>
+        <button class="btn btn-primary" style="margin-top:0;" onclick="guardarNuevoTrabajadorAdmin()">Guardar</button>
+      </div>
+    </div>
   </div>
 
   <!-- MODAL: PROTECCIÓN 5 MINUTOS (ANTI-REBOTE) -->
@@ -222,6 +386,7 @@
 
   <script src="js/api.js"></script>
   <script src="js/caja.js"></script>
+  <script src="js/admin.js"></script>
   <script>
     if ('serviceWorker' in navigator) {
       window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));

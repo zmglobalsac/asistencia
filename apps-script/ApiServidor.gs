@@ -181,6 +181,21 @@ function doPost(e) {
         return responderJSON(apiConsultarHistorial(data, sesion));
       case 'generarCodigoTemporal':
         return responderJSON(apiGenerarCodigoTemporal(sesion));
+    // --- RUTAS EXCLUSIVAS DE ADMINISTRADOR ---
+      case 'adminDashboard':
+        return responderJSON(apiAdminDashboard(data, sesion));
+      case 'adminGuardarPago':
+        return responderJSON(apiAdminGuardarPago(data, sesion));
+      case 'adminJustificarDia':
+        return responderJSON(apiAdminJustificarDia(data, sesion));
+      case 'adminListarGestion':
+        return responderJSON(apiAdminListarGestion(sesion));
+      case 'adminToggleEstado':
+        return responderJSON(apiAdminToggleEstado(data, sesion));
+      case 'adminCrearTrabajador':
+        return responderJSON(apiAdminCrearTrabajador(data, sesion));
+      case 'adminGenerarReporte':
+        return responderJSON(apiAdminGenerarReporte(data, sesion));
       default:
         return responderJSON({ ok: false, msg: 'Acción no reconocida: ' + accion });
     }
@@ -929,4 +944,575 @@ function revisarTurnosAbiertosAlCierre() {
     const lista = abiertos.map(a => `• ${a[7]} (Entrada: ${a[8]} en ${a[4]})`).join('\n');
     registrarAuditoria('TRIGGER_CIERRE', 'TURNOS_ABIERTOS', `${abiertos.length} sin salida:\n${lista}`);
   }
+}
+// ==========================================
+// 9. MÓDULO ADMINISTRADOR / GERENCIA (ETAPA 3)
+// ==========================================
+const NOMBRES_MESES_V2 = [
+  'ENERO', 'FEBRERO', 'MARZO', 'ABRIL', 'MAYO', 'JUNIO',
+  'JULIO', 'AGOSTO', 'SEPTIEMBRE', 'OCTUBRE', 'NOVIEMBRE', 'DICIEMBRE'
+];
+
+function validarEsAdmin(sesion) {
+  return sesion && String(sesion.rol).toUpperCase() === 'ADMIN';
+}
+
+function obtenerReglasDescuentoV2() {
+  const conf = SpreadsheetApp.getActiveSpreadsheet().getSheetByName('Configuracion_Horarios').getDataRange().getValues();
+  let modo = 'Proporcional';
+  const penalidades = { Leve: 5, Grave: 15, 'Muy Grave': 30 };
+  for (let i = 1; i < conf.length; i++) {
+    const param = String(conf[i][4] || '').trim();
+    const val = String(conf[i][7] || '').trim();
+    if (param.toUpperCase() === 'MODO_DESCUENTO' && val) modo = val;
+    else if (penalidades.hasOwnProperty(param) && !isNaN(parseFloat(val))) penalidades[param] = parseFloat(val);
+  }
+  return { modo, penalidades };
+}
+
+function apiAdminDashboard(data, sesion) {
+  if (!validarEsAdmin(sesion)) return { ok: false, msg: '⛔ Acceso solo para Administradores.' };
+
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const ahora = new Date();
+  const mes = Number(data.mes) || (ahora.getMonth() + 1);
+  const anio = Number(data.anio) || ahora.getFullYear();
+  const empresaFiltro = String(data.empresa || 'TODAS').trim();
+  const mesAnioStr = `${NOMBRES_MESES_V2[mes - 1]} ${anio}`;
+  const fechaHoy = Utilities.formatDate(ahora, TZ, 'dd/MM/yyyy');
+
+  const bdRows = ss.getSheetByName('Base_Datos').getDataRange().getValues();
+  const masterSheet = ss.getSheetByName('Registro_Master');
+  const masterRows = masterSheet.getLastRow() >= 2 ? masterSheet.getRange(2, 1, masterSheet.getLastRow() - 1, 17).getDisplayValues() : [];
+  const adSheet = ss.getSheetByName('Registro_Adelantos');
+  const adRows = adSheet.getLastRow() >= 2 ? adSheet.getRange(2, 1, adSheet.getLastRow() - 1, 11).getDisplayValues() : [];
+  const pagosSheet = ss.getSheetByName('Historial_Pagos');
+  const pagosRows = pagosSheet.getLastRow() >= 2 ? pagosSheet.getRange(2, 1, pagosSheet.getLastRow() - 1, 17).getDisplayValues() : [];
+  const empRows = ss.getSheetByName('Empresas_Admins').getDataRange().getValues();
+
+  const empresasSet = new Set();
+  for (let i = 1; i < empRows.length; i++) {
+    if (empRows[i][1]) empresasSet.add(String(empRows[i][1]).trim());
+  }
+
+  // Indexar asistencias del mes y del día desde Registro_Master (ultra rápido)
+  const asistPorDni = {};
+  const asistentesHoySet = new Set();
+  let turnosAbiertosHoy = 0;
+
+  masterRows.forEach(r => {
+    const dni = String(r[6]).trim();
+    const fStr = String(r[1]).trim();
+    const emp = String(r[3]).trim();
+    if (empresaFiltro !== 'TODAS' && emp !== empresaFiltro) return;
+
+    if (fStr === fechaHoy) {
+      asistentesHoySet.add(dni);
+      if (r[8] && !r[9]) turnosAbiertosHoy++;
+    }
+
+    const fObj = parsearFecha(fStr);
+    if (!fObj || (fObj.getMonth() + 1) !== mes || fObj.getFullYear() !== anio) return;
+
+    if (!asistPorDni[dni]) {
+      asistPorDni[dni] = { minTotales: 0, minTardanza: 0, sinSalida: 0, leves: 0, graves: 0, muyGraves: 0, dias: new Set() };
+    }
+    const st = asistPorDni[dni];
+    st.dias.add(fStr);
+    if (r[8] && !r[9]) st.sinSalida++;
+    st.minTotales += (Number(r[10]) || 0) + (Number(r[11]) || 0);
+    st.minTardanza += Number(r[12]) || 0;
+    const niv = String(r[13] || '').trim();
+    if (niv === 'Leve') st.leves++;
+    else if (niv === 'Grave') st.graves++;
+    else if (niv === 'Muy Grave') st.muyGraves++;
+  });
+
+  // Indexar adelantos del mes
+  const adelPorDni = {};
+  let totalAdelantosMes = 0;
+  adRows.forEach(r => {
+    const fObj = parsearFecha(r[1]);
+    if (!fObj || (fObj.getMonth() + 1) !== mes || fObj.getFullYear() !== anio) return;
+    if (empresaFiltro !== 'TODAS' && String(r[3]).trim() !== empresaFiltro) return;
+    const dni = String(r[5]).trim();
+    const m = parseFloat(r[8]) || 0;
+    adelPorDni[dni] = (adelPorDni[dni] || 0) + m;
+    totalAdelantosMes += m;
+  });
+
+  // Indexar pagos registrados del mes
+  const pagosPorDni = {};
+  pagosRows.forEach(r => {
+    if (String(r[1]).trim() !== mesAnioStr) return;
+    const dni = String(r[2]).trim();
+    if (!pagosPorDni[dni]) pagosPorDni[dni] = [];
+    pagosPorDni[dni].push({
+      idPago: String(r[0]),
+      neto: parseFloat(r[11]) || 0,
+      estado: String(r[12] || 'PENDIENTE'),
+      bono: parseFloat(r[9]) || 0,
+      bonoDesc: String(r[10] || ''),
+      base: parseFloat(r[5]) || 0,
+      faltas: parseFloat(r[6]) || 0,
+      tardanzas: parseFloat(r[7]) || 0
+    });
+  });
+
+  const reglas = obtenerReglasDescuentoV2();
+  const modoLower = reglas.modo.toLowerCase();
+  const nomina = [];
+  let totalTardanzasMes = 0;
+  let trabajadoresConDeuda = 0;
+
+  for (let i = 1; i < bdRows.length; i++) {
+    const dni = String(bdRows[i][0] || '').trim();
+    const emp = String(bdRows[i][4] || '').trim();
+    const est = String(bdRows[i][20] || 'Activo').trim().toLowerCase();
+    if (!dni || est !== 'activo') continue;
+    if (empresaFiltro !== 'TODAS' && emp !== empresaFiltro) continue;
+
+    const modalidad = String(bdRows[i][15] || 'Fijo');
+    const tipoPago = String(bdRows[i][17] || 'Sueldo Mensual');
+    const montoBase = parseFloat(bdRows[i][18]) || 0;
+    const st = asistPorDni[dni] || { minTotales: 0, minTardanza: 0, sinSalida: 0, leves: 0, graves: 0, muyGraves: 0, dias: new Set() };
+    const adelantos = Number((adelPorDni[dni] || 0).toFixed(2));
+    totalTardanzasMes += st.minTardanza;
+
+    const esPorHora = tipoPago.toLowerCase().includes('hora');
+    const descPenal = (st.leves * reglas.penalidades.Leve) + (st.graves * reglas.penalidades.Grave) + (st.muyGraves * reglas.penalidades['Muy Grave']);
+    let sueldoCalc = 0, descFaltas = 0, descTard = 0;
+
+    if (esPorHora) {
+      sueldoCalc = (st.minTotales / 60) * montoBase;
+      if (modalidad.toLowerCase() !== 'flexible' && (modoLower === 'penalidades' || modoLower === 'mixto')) descTard = descPenal;
+    } else {
+      const MIN_BASE = 208 * 60;
+      const vMin = montoBase / MIN_BASE;
+      sueldoCalc = montoBase;
+      const minFalt = Math.max(0, MIN_BASE - st.minTotales);
+      if (modalidad.toLowerCase() === 'flexible') {
+        descFaltas = minFalt * vMin;
+      } else if (modoLower === 'penalidades') {
+        descFaltas = minFalt * vMin;
+        descTard = descPenal;
+      } else if (modoLower === 'mixto') {
+        const mT = Math.min(st.minTardanza, minFalt);
+        descFaltas = (minFalt - mT) * vMin;
+        descTard = (mT * vMin) + descPenal;
+      } else {
+        const mT = Math.min(st.minTardanza, minFalt);
+        descFaltas = (minFalt - mT) * vMin;
+        descTard = mT * vMin;
+      }
+    }
+
+    const netoCalc = Number((sueldoCalc - descFaltas - descTard - adelantos).toFixed(2));
+    if (netoCalc < 0) trabajadoresConDeuda++;
+
+    const pagosExistentes = pagosPorDni[dni] || [];
+    const yaPagado = pagosExistentes.some(p => p.estado.toUpperCase() === 'PAGADO');
+
+    let semaforo = 'PENDIENTE';
+    if (yaPagado) semaforo = 'PAGADO';
+    else if (st.sinSalida > 0) semaforo = 'SIN_SALIDA';
+    else if (netoCalc < 0) semaforo = 'CON_DEUDA';
+
+    nomina.push({
+      dni,
+      nombre: String(bdRows[i][1]),
+      cargo: String(bdRows[i][2]),
+      empresa: emp,
+      modalidad,
+      tipoPago,
+      tarifaBase: montoBase,
+      horasTrabajadas: Number((st.minTotales / 60).toFixed(2)),
+      horasTexto: minutosAHoraTexto(st.minTotales),
+      diasAsistidos: st.dias.size,
+      minTardanza: st.minTardanza,
+      sinSalida: st.sinSalida,
+      sueldoCalc: Number(sueldoCalc.toFixed(2)),
+      descFaltas: Number(descFaltas.toFixed(2)),
+      descTard: Number(descTard.toFixed(2)),
+      adelantos,
+      netoCalc,
+      semaforo,
+      pagosCount: pagosExistentes.length
+    });
+  }
+
+  return {
+    ok: true,
+    mes,
+    anio,
+    mesAnioStr,
+    empresas: Array.from(empresasSet),
+    kpis: {
+      asistentesHoy: asistentesHoySet.size,
+      turnosAbiertosHoy,
+      totalTardanzasMes,
+      totalAdelantosMes: Number(totalAdelantosMes.toFixed(2)),
+      trabajadoresConDeuda
+    },
+    nomina
+  };
+}
+
+function apiAdminGuardarPago(data, sesion) {
+  if (!validarEsAdmin(sesion)) return { ok: false, msg: '⛔ Acceso denegado.' };
+
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sheet = ss.getSheetByName('Historial_Pagos');
+  const mesAnioStr = `${NOMBRES_MESES_V2[Number(data.mes) - 1]} ${data.anio}`;
+  const dni = String(data.dni).trim();
+  const modo = String(data.modoDuplicado || 'VERIFICAR').toUpperCase();
+
+  // Buscar registros previos del mismo mes y DNI
+  const rows = sheet.getLastRow() >= 2 ? sheet.getRange(2, 1, sheet.getLastRow() - 1, 13).getDisplayValues() : [];
+  const filasPrevias = [];
+  for (let i = 0; i < rows.length; i++) {
+    if (String(rows[i][1]).trim() === mesAnioStr && String(rows[i][2]).trim() === dni) {
+      filasPrevias.push(i + 2);
+    }
+  }
+
+  if (filasPrevias.length > 0 && modo === 'VERIFICAR') {
+    return {
+      ok: false,
+      duplicadoDetectado: true,
+      msg: `⚠️ ${data.nombre} ya tiene ${filasPrevias.length} pago(s) registrado(s) en ${mesAnioStr}. ¿Qué deseas hacer?`
+    };
+  }
+
+  if (modo === 'ELIMINAR') {
+    for (let j = filasPrevias.length - 1; j >= 0; j--) {
+      sheet.deleteRow(filasPrevias[j]);
+    }
+    registrarAuditoria(sesion.admin, 'ELIMINAR_PAGO', `Eliminó pago(s) previo(s) de ${data.nombre} (${mesAnioStr})`);
+    return { ok: true, msg: `🗑️ Pago(s) anterior(es) de ${data.nombre} eliminado(s).` };
+  }
+
+  if (modo === 'REEMPLAZAR') {
+    for (let j = filasPrevias.length - 1; j >= 0; j--) {
+      sheet.deleteRow(filasPrevias[j]);
+    }
+  }
+
+  // Subida opcional de comprobante/boleta a Drive
+  let urlComp = '', urlBol = '';
+  if (data.comprobanteFile || data.boletaFile) {
+    const cRaiz = obtenerOCrearCarpetaV2('Pagos_RRHH');
+    const cAnio = obtenerOCrearSubcarpetaV2(cRaiz, String(data.anio));
+    const cMes = obtenerOCrearSubcarpetaV2(cAnio, NOMBRES_MESES_V2[Number(data.mes) - 1]);
+    if (data.comprobanteFile) urlComp = guardarBase64Drive(cMes, data.comprobanteFile, `Comp_${dni}_${Date.now()}`);
+    if (data.boletaFile) urlBol = guardarBase64Drive(cMes, data.boletaFile, `Bol_${dni}_${Date.now()}`);
+  }
+
+  const idPago = 'PAG-' + Date.now();
+  const estado = data.confirmarPago ? 'PAGADO' : 'PENDIENTE';
+  const fechaPago = data.confirmarPago ? Utilities.formatDate(new Date(), TZ, 'dd/MM/yyyy HH:mm') : '';
+
+  sheet.appendRow([
+    idPago, mesAnioStr, dni, data.nombre, data.empresa,
+    Number(data.sueldoBase) || 0, Number(data.descFaltas) || 0,
+    Number(data.descTardanzas) || 0, Number(data.adelantos) || 0,
+    Number(data.bonoMonto) || 0, data.bonoDesc || '',
+    Number(data.neto) || 0, estado, sesion.admin, fechaPago, '', ''
+  ]);
+
+  const fila = sheet.getLastRow();
+  if (urlComp) sheet.getRange(fila, 16).setFormula(`=HYPERLINK("${urlComp}", "📎 Comprobante")`);
+  if (urlBol) sheet.getRange(fila, 17).setFormula(`=HYPERLINK("${urlBol}", "🧾 Boleta/RH")`);
+
+  registrarAuditoria(sesion.admin, 'PAGO_' + estado, `${data.nombre} (${mesAnioStr}) Neto: S/ ${Number(data.neto).toFixed(2)} [Modo: ${modo}]`);
+  return { ok: true, msg: `✅ Pago ${estado} guardado para ${data.nombre} (S/ ${Number(data.neto).toFixed(2)}).` };
+}
+
+function apiAdminJustificarDia(data, sesion) {
+  if (!validarEsAdmin(sesion)) return { ok: false, msg: '⛔ Acceso denegado.' };
+  const resTrab = buscarTrabajadorPorDNI(data.dni);
+  if (!resTrab.ok) return resTrab;
+  const trab = resTrab.trabajador;
+
+  // Convertir YYYY-MM-DD a dd/MM/yyyy
+  const p = String(data.fecha || '').split('-');
+  const fechaStr = p.length === 3 ? `${p[2]}/${p[1]}/${p[0]}` : data.fecha;
+  const motivo = String(data.motivo || 'Feriado / Descanso Médico').trim();
+  const minAcreditados = (Number(data.horas) || 8) * 60;
+  const uuid = 'JUST-' + Utilities.getUuid();
+
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  ss.getSheetByName('Registro_Master').appendRow([
+    uuid, fechaStr, 'Justificado', trab.empresaBase, 'Justificación', sesion.admin,
+    trab.dni, trab.nombre, '08:00', '16:00', minAcreditados, 0, 0, 'Justificado',
+    0, `Justificado: ${motivo}`, 'ADMIN'
+  ]);
+
+  const sheetTrab = obtenerOCrearHojaTrabajador(trab);
+  sheetTrab.appendRow([
+    fechaStr, 'Justificado', trab.empresaBase, 'Justificación', sesion.admin,
+    '08:00', '16:00', minAcreditados / 1440, 0, 0, 'Justificado', 0, `Justificado: ${motivo}`
+  ]);
+  sheetTrab.getRange(sheetTrab.getLastRow(), 8, 1, 2).setNumberFormat('[h]:mm');
+
+  registrarAuditoria(sesion.admin, 'JUSTIFICAR_DIA', `${trab.nombre} el ${fechaStr} (${minAcreditados / 60}h) - ${motivo}`);
+  return { ok: true, msg: `✅ Día ${fechaStr} justificado (${minAcreditados / 60}h acreditadas) para ${trab.nombre}.` };
+}
+
+function apiAdminListarGestion(sesion) {
+  if (!validarEsAdmin(sesion)) return { ok: false, msg: '⛔ Acceso denegado.' };
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const bd = ss.getSheetByName('Base_Datos').getDataRange().getDisplayValues();
+  const emp = ss.getSheetByName('Empresas_Admins').getDataRange().getDisplayValues();
+  const hor = ss.getSheetByName('Configuracion_Horarios').getDataRange().getDisplayValues();
+
+  const trabajadores = [];
+  for (let i = 1; i < bd.length; i++) {
+    if (!bd[i][0]) continue;
+    trabajadores.push({
+      fila: i + 1, dni: bd[i][0], nombre: bd[i][1], cargo: bd[i][2],
+      empresa: bd[i][4], modalidad: bd[i][15], tipoPago: bd[i][17],
+      montoBase: bd[i][18], estado: bd[i][20] || 'Activo'
+    });
+  }
+
+  const cuentas = [];
+  for (let i = 1; i < emp.length; i++) {
+    if (!emp[i][0]) continue;
+    cuentas.push({
+      fila: i + 1, id: emp[i][0], empresa: emp[i][1], local: emp[i][5],
+      admin: emp[i][7], usuario: emp[i][8], rol: emp[i][15] || 'CAJA',
+      estado: emp[i][16] || 'Activo', dispositivo: emp[i][13] ? 'Vinculado' : 'Libre'
+    });
+  }
+
+  const horarios = [];
+  for (let i = 1; i < hor.length; i++) {
+    if (hor[i][0]) horarios.push(hor[i][0]);
+  }
+
+  return { ok: true, trabajadores, cuentas, horarios };
+}
+
+function apiAdminToggleEstado(data, sesion) {
+  if (!validarEsAdmin(sesion)) return { ok: false, msg: '⛔ Acceso denegado.' };
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+
+  if (data.tipo === 'TRABAJADOR') {
+    const sheet = ss.getSheetByName('Base_Datos');
+    const nuevo = String(data.estadoActual).toLowerCase() === 'activo' ? 'Inactivo' : 'Activo';
+    sheet.getRange(Number(data.fila), 21).setValue(nuevo);
+    registrarAuditoria(sesion.admin, 'ESTADO_TRABAJADOR', `DNI ${data.ref} cambiado a ${nuevo}`);
+    return { ok: true, msg: `✅ Trabajador actualizado a ${nuevo}.` };
+  }
+
+  if (data.tipo === 'CUENTA') {
+    const sheet = ss.getSheetByName('Empresas_Admins');
+    const nuevo = String(data.estadoActual).toLowerCase() === 'activo' ? 'Inactivo' : 'Activo';
+    sheet.getRange(Number(data.fila), 17).setValue(nuevo);
+    registrarAuditoria(sesion.admin, 'ESTADO_CUENTA', `Usuario ${data.ref} cambiado a ${nuevo}`);
+    return { ok: true, msg: `✅ Cuenta actualizada a ${nuevo}.` };
+  }
+
+  if (data.tipo === 'LIBERAR_DISPOSITIVO') {
+    const sheet = ss.getSheetByName('Empresas_Admins');
+    sheet.getRange(Number(data.fila), 14).setValue('');
+    sheet.getRange(Number(data.fila), 18).setValue('');
+    registrarAuditoria(sesion.admin, 'LIBERAR_TABLET', `Liberó dispositivo de ${data.ref}`);
+    return { ok: true, msg: `🔓 Dispositivo liberado para ${data.ref}.` };
+  }
+
+  return { ok: false, msg: 'Acción no válida.' };
+}
+
+function apiAdminCrearTrabajador(d, sesion) {
+  if (!validarEsAdmin(sesion)) return { ok: false, msg: '⛔ Acceso denegado.' };
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sheet = ss.getSheetByName('Base_Datos');
+  const dni = String(d.dni || '').trim();
+  const existing = sheet.getDataRange().getDisplayValues();
+  for (let i = 1; i < existing.length; i++) {
+    if (String(existing[i][0]).trim() === dni) return { ok: false, msg: '⚠️ Ya existe un trabajador con ese DNI.' };
+  }
+
+  const primerNombre = String(d.nombre || '').trim().split(' ')[0].replace(/[^a-zA-Z0-9]/g, '');
+  const nombrePestana = `${dni}_${primerNombre}`;
+  const fechaIng = Utilities.formatDate(new Date(), TZ, 'dd/MM/yyyy');
+
+  sheet.appendRow([
+    dni, String(d.nombre).toUpperCase(), d.cargo, d.local || 'Principal', d.empresa, fechaIng,
+    d.horario || 'FULL-TIME', d.area || 'OPERACIONES', d.celular || '', sesion.admin, '', '',
+    '', '', 0, d.modalidad || 'Fijo', d.tipoContrato || 'Planilla', d.tipoPago || 'Sueldo Mensual',
+    Number(d.montoBase) || 0, '', 'Activo', nombrePestana
+  ]);
+
+  obtenerOCrearHojaTrabajador({
+    dni, nombre: String(d.nombre).toUpperCase(), cargo: d.cargo, empresaBase: d.empresa,
+    horarioCod: d.horario || 'FULL-TIME', modalidad: d.modalidad || 'Fijo', nombrePestana
+  });
+
+  registrarAuditoria(sesion.admin, 'NUEVO_TRABAJADOR', `Registró a ${d.nombre} (DNI ${dni})`);
+  return { ok: true, msg: `✅ ${String(d.nombre).toUpperCase()} registrado correctamente.` };
+}
+
+// ==========================================
+// 10. REPORTES PDF (GENERAL, SUNAFIL 8H, FICHA 36 FILAS / 2 TURNOS)
+// ==========================================
+function apiAdminGenerarReporte(data, sesion) {
+  if (!validarEsAdmin(sesion)) return { ok: false, msg: '⛔ Acceso denegado.' };
+  const tipo = String(data.tipo).toUpperCase();
+  const mes = Number(data.mes);
+  const anio = Number(data.anio);
+  const empresa = String(data.empresa || 'TODAS');
+
+  if (tipo === 'FICHA') return generarFicha36FilasV2(data.dni, mes, anio);
+  if (tipo === 'SUNAFIL') return generarSunafilV2(mes, anio, empresa);
+  return generarGeneralV2(mes, anio, empresa);
+}
+
+function generarGeneralV2(mes, anio, empresa) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const master = ss.getSheetByName('Registro_Master');
+  const rows = master.getLastRow() >= 2 ? master.getRange(2, 1, master.getLastRow() - 1, 17).getDisplayValues() : [];
+
+  let sheet = ss.getSheetByName('Reporte_General');
+  if (!sheet) sheet = ss.insertSheet('Reporte_General');
+  sheet.clear();
+
+  sheet.getRange('A1:N1').merge()
+    .setValue(`REPORTE GENERAL DE ASISTENCIA - ${empresa} (${NOMBRES_MESES_V2[mes - 1]} ${anio})`)
+    .setBackground('#1b4332').setFontColor('#fff').setFontWeight('bold').setHorizontalAlignment('center');
+
+  const headers = ['Fecha', 'Empresa', 'Local', 'DNI', 'Trabajador', 'Turno', 'Entrada', 'Salida', 'H. Dentro', 'H. Fuera', 'Total H.', 'Tardanza (m)', 'Nivel', 'Obs.'];
+  sheet.getRange(3, 1, 1, headers.length).setValues([headers]).setBackground('#2d6a4f').setFontColor('#fff').setFontWeight('bold');
+
+  const filas = [];
+  let sD = 0, sF = 0, sT = 0;
+  rows.forEach(r => {
+    const fObj = parsearFecha(r[1]);
+    if (!fObj || (fObj.getMonth() + 1) !== mes || fObj.getFullYear() !== anio) return;
+    if (empresa !== 'TODAS' && String(r[3]).trim() !== empresa) return;
+    const mD = Number(r[10]) || 0, mF = Number(r[11]) || 0;
+    sD += mD; sF += mF; sT += (Number(r[12]) || 0);
+    filas.push([r[1], r[3], r[4], r[6], r[7], r[2], r[8], r[9], mD / 1440, mF / 1440, (mD + mF) / 1440, Number(r[12]) || 0, r[13], r[15]]);
+  });
+
+  if (filas.length > 0) {
+    sheet.getRange(4, 1, filas.length, headers.length).setValues(filas);
+    sheet.getRange(4 + filas.length, 1, 1, headers.length).setValues([['TOTALES', '', '', '', `${filas.length} reg.`, '', '', '', sD / 1440, sF / 1440, (sD + sF) / 1440, sT, '', '']])
+      .setBackground('#d8f3dc').setFontWeight('bold');
+    sheet.getRange(4, 9, filas.length + 1, 3).setNumberFormat('[h]:mm');
+  }
+  sheet.autoResizeColumns(1, headers.length);
+  const pdfUrl = `https://docs.google.com/spreadsheets/d/${ss.getId()}/export?format=pdf&gid=${sheet.getSheetId()}&size=A4&portrait=false&fitw=true&gridlines=false`;
+  return { ok: true, msg: `✅ Reporte General listo (${filas.length} registros).`, pdfUrl };
+}
+
+function generarSunafilV2(mes, anio, empresa) {
+  if (empresa === 'TODAS') return { ok: false, msg: '⚠️ Selecciona una empresa específica para SUNAFIL.' };
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const empRows = ss.getSheetByName('Empresas_Admins').getDataRange().getDisplayValues();
+  let infoEmp = { nombre: empresa, ruc: '-', dir: '-', hc: '08:00-21:00' };
+  for (let i = 1; i < empRows.length; i++) {
+    if (String(empRows[i][1]).trim() === empresa) {
+      infoEmp = { nombre: empRows[i][1], ruc: empRows[i][2], dir: empRows[i][3], hc: empRows[i][6] || '08:00-21:00' };
+      break;
+    }
+  }
+
+  const hoy = new Date();
+  const limiteAyer = new Date(hoy.getFullYear(), hoy.getMonth(), hoy.getDate() - 1, 23, 59, 59);
+  const master = ss.getSheetByName('Registro_Master');
+  const rows = master.getLastRow() >= 2 ? master.getRange(2, 1, master.getLastRow() - 1, 12).getDisplayValues() : [];
+
+  const porFecha = {};
+  rows.forEach(r => {
+    const fObj = parsearFecha(r[1]);
+    if (!fObj || (fObj.getMonth() + 1) !== mes || fObj.getFullYear() !== anio || fObj > limiteAyer) return;
+    if (String(r[3]).trim() !== empresa) return;
+    if (!porFecha[r[1]]) porFecha[r[1]] = {};
+    if (!porFecha[r[1]][r[6]]) porFecha[r[1]][r[6]] = { fecha: r[1], dni: r[6], nombre: r[7], minEnt: null, minSal: null };
+    const item = porFecha[r[1]][r[6]];
+    const e = horaAMinutos(r[8]), s = horaAMinutos(r[9]);
+    if (e !== null && (item.minEnt === null || e < item.minEnt)) item.minEnt = e;
+    if (s !== null && (item.minSal === null || s > item.minSal)) item.minSal = s;
+  });
+
+  const hc = infoEmp.hc.split('-');
+  const openMin = horaAMinutos(hc[0]) || 480;
+  const closeMin = horaAMinutos(hc[1]) || 1260;
+  const MAX_J = 480;
+  const filas = [];
+
+  Object.keys(porFecha).forEach(f => {
+    const list = Object.values(porFecha[f]);
+    const ultIni = Math.max(openMin, closeMin - MAX_J);
+    list.forEach((t, idx) => {
+      let ent = t.minEnt !== null ? t.minEnt : openMin;
+      let sal = t.minSal !== null ? t.minSal : ent + MAX_J;
+      let dur = sal - ent;
+      if (dur > MAX_J || t.minSal === null) {
+        ent = list.length === 1 ? openMin : Math.round((openMin + ((ultIni - openMin) / (list.length - 1)) * idx) / 5) * 5;
+        sal = ent + MAX_J;
+        dur = MAX_J;
+      }
+      filas.push([f, t.dni, t.nombre, minutosAHoraTexto(ent), minutosAHoraTexto(sal), dur / 1440, 'Jornada Ordinaria']);
+    });
+  });
+
+  let sheet = ss.getSheetByName('Reporte_SUNAFIL');
+  if (!sheet) sheet = ss.insertSheet('Reporte_SUNAFIL');
+  sheet.clear();
+  sheet.getRange('A1:G1').merge().setValue(`FORMATO SUNAFIL - ${infoEmp.nombre} (RUC: ${infoEmp.ruc})`).setBackground('#1b4332').setFontColor('#fff').setFontWeight('bold').setHorizontalAlignment('center');
+  sheet.getRange(3, 1, 1, 7).setValues([['Fecha', 'DNI', 'Trabajador', 'Ingreso', 'Salida', 'Horas (Máx 8h)', 'Obs.']]).setBackground('#2d6a4f').setFontColor('#fff').setFontWeight('bold');
+  if (filas.length > 0) {
+    sheet.getRange(4, 1, filas.length, 7).setValues(filas);
+    sheet.getRange(4, 6, filas.length, 1).setNumberFormat('[h]:mm');
+  }
+  sheet.autoResizeColumns(1, 7);
+  const pdfUrl = `https://docs.google.com/spreadsheets/d/${ss.getId()}/export?format=pdf&gid=${sheet.getSheetId()}&size=A4&portrait=true&fitw=true&gridlines=false`;
+  return { ok: true, msg: `✅ Reporte SUNAFIL listo (${filas.length} reg. hasta ayer).`, pdfUrl };
+}
+
+function generarFicha36FilasV2(dni, mes, anio) {
+  const res = buscarTrabajadorPorDNI(dni);
+  if (!res.ok) return res;
+  const t = res.trabajador;
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  let sheet = ss.getSheetByName('Ficha_Manual_36');
+  if (!sheet) sheet = ss.insertSheet('Ficha_Manual_36');
+  sheet.clear();
+  sheet.clearFormats();
+
+  // 8 columnas: N° | Fecha | Ent. 1 | Sal. 1 | Ent. 2 | Sal. 2 | Firma | Adelantos
+  [35, 80, 75, 75, 75, 75, 145, 75].forEach((w, i) => sheet.setColumnWidth(i + 1, w));
+  sheet.getRange('A1:H1').merge().setValue(`FICHA INDIVIDUAL DE ASISTENCIA (RESPALDO MANUAL) - ${NOMBRES_MESES_V2[mes - 1]} ${anio}`).setFontWeight('bold').setHorizontalAlignment('center').setBackground('#1b4332').setFontColor('#fff');
+  sheet.getRange('A2:H2').merge().setValue(`TRABAJADOR: ${t.nombre}  |  DNI: ${t.dni}  |  EMPRESA: ${t.empresaBase}  |  CARGO: ${t.cargo}`).setFontWeight('bold').setBackground('#f0f4f1');
+
+  sheet.getRange(4, 1, 1, 8).setValues([['N°', 'Fecha', 'Ent. 1', 'Sal. 1', 'Ent. 2', 'Sal. 2', 'Firma', 'Adelantos']])
+    .setBackground('#2d6a4f').setFontColor('#fff').setFontWeight('bold').setHorizontalAlignment('center');
+
+  const filas = [];
+  for (let i = 1; i <= 36; i++) filas.push([i, '', '', '', '', '', '', '']);
+  sheet.getRange(5, 1, 36, 8).setValues(filas).setBorder(true, true, true, true, true, true);
+  sheet.getRange(5, 1, 36, 1).setHorizontalAlignment('center');
+  sheet.setRowHeights(5, 36, 19);
+
+  const pdfUrl = `https://docs.google.com/spreadsheets/d/${ss.getId()}/export?format=pdf&gid=${sheet.getSheetId()}&size=A4&portrait=true&fitw=true&gridlines=false&top_margin=0.3&bottom_margin=0.3&left_margin=0.3&right_margin=0.3`;
+  return { ok: true, msg: `✅ Ficha manual (36 filas / 2 turnos) lista para ${t.nombre}.`, pdfUrl };
+}
+
+function obtenerOCrearCarpetaV2(nombre) {
+  const it = DriveApp.getFoldersByName(nombre);
+  return it.hasNext() ? it.next() : DriveApp.createFolder(nombre);
+}
+function obtenerOCrearSubcarpetaV2(padre, nombre) {
+  const it = padre.getFoldersByName(nombre);
+  return it.hasNext() ? it.next() : padre.createFolder(nombre);
+}
+function guardarBase64Drive(carpeta, fileObj, prefijo) {
+  const bytes = Utilities.base64Decode(fileObj.base64);
+  const ext = fileObj.name.includes('.') ? '.' + fileObj.name.split('.').pop() : '';
+  const file = carpeta.createFile(Utilities.newBlob(bytes, fileObj.mimeType, prefijo + ext));
+  return file.getUrl();
 }
