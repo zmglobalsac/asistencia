@@ -9,6 +9,20 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <link rel="stylesheet" href="css/styles.css">
   <script src="https://cdn.onesignal.com/sdks/web/v16/OneSignalSDK.page.js" defer></script>
+  <script>
+    window.OneSignalDeferred = window.OneSignalDeferred || [];
+    OneSignalDeferred.push(async function(OneSignal) {
+      await OneSignal.init({
+        appId: "0a7dd890-3244-4968-b180-caaf1d55cf70",
+        safari_web_id: "web.onesignal.auto.212e621b-efc2-4b2a-9d36-9f4cd158ecec",
+        serviceWorkerPath: "OneSignalSDKWorker.js",
+        serviceWorkerParam: { scope: "/push/onesignal/" },
+        notifyButton: {
+          enable: false // Oculta la campana flotante para que no estorbe en la tablet de CAJA
+        }
+      });
+    });
+  </script>
 </head>
 <body>
 

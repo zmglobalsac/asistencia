@@ -398,36 +398,28 @@ async function generarCodigoTemporalAdmin() {
 async function activarPushAdmin() {
   const btn = document.getElementById('btnPushAdmin');
   btn.textContent = '⏳ Activando...';
-  try {
-    const cfg = await apiPost('obtenerConfigPush');
-    if (!cfg.appId) {
-      alert('⚠️ Primero configura el App ID de OneSignal en Google Sheets.');
-      btn.textContent = '🔔 Activar Alertas';
-      return;
-    }
 
-    window.OneSignalDeferred = window.OneSignalDeferred || [];
-    OneSignalDeferred.push(async function(OneSignal) {
-      await OneSignal.init({
-         appId: cfg.appId,
-         serviceWorkerPath: 'sw.js',
-         serviceWorkerParam: { scope: '/' }
-        });
+  window.OneSignalDeferred = window.OneSignalDeferred || [];
+  OneSignalDeferred.push(async function(OneSignal) {
+    try {
       await OneSignal.Notifications.requestPermission();
+      await OneSignal.User.PushSubscription.optIn();
       await OneSignal.User.addTags({
-        empresa: sesionActiva.idEmpresa,
+        empresa: String(sesionActiva.idEmpresa),
         rol: 'ADMIN',
-        admin: sesionActiva.admin
+        admin: String(sesionActiva.admin)
       });
+
+      const subId = OneSignal.User.PushSubscription.id;
       btn.textContent = '🔔 Alertas Activas';
       btn.style.background = '#dcfce7';
       btn.style.color = '#166534';
-      alert(`✅ Alertas Push activadas en este dispositivo para ${sesionActiva.empresa}.`);
-    });
-  } catch (e) {
-    btn.textContent = '🔔 Activar Alertas';
-    alert('Error al activar Push: ' + e.message);
-  }
+      alert(`✅ Alertas Push activadas para ${sesionActiva.empresa}.\nID dispositivo: ${subId || 'Registrando...'}`);
+    } catch (e) {
+      btn.textContent = '🔔 Activar Alertas';
+      alert('Error al activar Push: ' + e.message);
+    }
+  });
 }
 
 async function exportarDatosAdmin(tipo) {
