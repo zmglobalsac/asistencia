@@ -408,7 +408,11 @@ async function activarPushAdmin() {
 
     window.OneSignalDeferred = window.OneSignalDeferred || [];
     OneSignalDeferred.push(async function(OneSignal) {
-      await OneSignal.init({ appId: cfg.appId });
+      await OneSignal.init({
+         appId: cfg.appId,
+         serviceWorkerPath: 'sw.js',
+         serviceWorkerParam: { scope: '/' }
+        });
       await OneSignal.Notifications.requestPermission();
       await OneSignal.User.addTags({
         empresa: sesionActiva.idEmpresa,

@@ -1,4 +1,6 @@
-const CACHE_NAME = 'asistencia-zm-v2-cache-3';
+importScripts("https://cdn.onesignal.com/sdks/web/v16/OneSignalSDK.sw.js");
+
+const CACHE_NAME = 'asistencia-zm-v2-cache-4';
 const ASSETS = [
   './',
   './index.html',
